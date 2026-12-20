@@ -1,0 +1,55 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests
+        shell: powershell
+        run: ./tests/run-tests.ps1
+      - name: Build distribution
+        shell: powershell
+        run: |
+          ./build.ps1 -OutputPath "$PWD/dist/TrayRunner.exe"
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath TrayRunner-windows-x64.zip
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrayRunner-windows-x64
+          path: TrayRunner-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TrayRunner-windows-x64
+      - name: Publish release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw 'Release tags must have the form v1.2.3.'
+          }
+          gh release create $env:RELEASE_TAG TrayRunner-windows-x64.zip --title $env:RELEASE_TAG --generate-notes --verify-tag
+          if ($LASTEXITCODE -ne 0) { throw "Release creation failed with exit code $LASTEXITCODE." }

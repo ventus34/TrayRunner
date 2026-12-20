@@ -19,6 +19,8 @@ Tray Runner is a lightweight, portable Windows utility for running sequences of 
 
 Tray Runner is designed for 64-bit Windows 10 and 11 and uses .NET Framework 4.x. No additional libraries or installer are required.
 
+Download the latest `TrayRunner-windows-x64.zip` from the [GitHub releases](https://github.com/ventus34/TrayRunner/releases), extract it to a writable folder and run `TrayRunner.exe`.
+
 1. Build the application from source using the instructions below, or place a prebuilt `TrayRunner.exe` in a folder of your choice.
 2. If the folder has no `sequences.json` yet, copy `sequences.example.json` to that name next to the executable. The included example runs two harmless Windows tools and records their output in the log. **Edit sequences...** also copies the example automatically when the configuration is missing.
 3. Launch `TrayRunner.exe`.
@@ -124,6 +126,8 @@ The script uses the C# compiler included with .NET Framework on Windows to produ
 Exit the tray application before rebuilding its executable. To build to a different file while the existing executable is in use, pass for example `-OutputPath .\TrayRunner.new.exe`.
 
 Run the integration tests with `powershell -NoProfile -File .\tests\run-tests.ps1`. They build isolated temporary executables and do not run the workflows in your `sequences.json`.
+
+GitHub Actions runs the tests and builds a downloadable ZIP for pushes to `main` and pull requests. Pushing a version tag in the form `v1.2.3` publishes a GitHub release after the build and tests pass.
 
 ## Command-line usage
 
