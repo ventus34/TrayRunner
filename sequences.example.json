@@ -1,0 +1,25 @@
+{
+  "sequences": [
+    {
+      "name": "Example",
+      "steps": [
+        {
+          "name": "Show current user",
+          "program": "%SystemRoot%\\System32\\whoami.exe",
+          "workingDirectory": "%TRAY_DIR%",
+          "requiredFiles": ["%SystemRoot%\\System32\\whoami.exe"],
+          "failureMessages": ["ERROR:"],
+          "runAsAdmin": false,
+          "timeoutSeconds": 15
+        },
+        {
+          "name": "Show UTF-8 output",
+          "program": "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+          "arguments": ["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Write-Output 'Zażółć'"],
+          "outputEncoding": "utf-8",
+          "timeoutSeconds": 15
+        }
+      ]
+    }
+  ]
+}
