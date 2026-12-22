@@ -18,6 +18,7 @@ internal static class InternalTests
             throw new Exception(message);
     }
 
+    [STAThread]
     private static int Main(string[] args)
     {
         try { return Run(args); }
@@ -187,6 +188,46 @@ internal static class InternalTests
             }
             Assert(menu.IsDisposed, "Disposing the tray did not dispose its menu.");
         }
+        TestEditor();
         return 0;
+    }
+
+    private static void TestEditor()
+    {
+        string editorPath = Path.Combine(Runner.DirectoryPath, "editor test.json");
+        var editor = EditorDocument.Open(editorPath);
+        Assert(editor.Sequences.Count == 0, "A new editor document should be empty.");
+        var originalStep = new Step
+        {
+            name = "Test step", program = @"%TRAY_DIR%\Fixture.exe", arguments = new[] { "", "two words", "line\nbreak", "\"quoted\"" },
+            workingDirectory = "%TRAY_DIR%", requiredFiles = new[] { "file.txt" }, failureMessages = new[] { "ERROR" },
+            timeoutSeconds = 12, outputEncoding = "utf-8"
+        };
+        editor.Sequences.Add(new Sequence { name = "Test", delayBetweenStepsMs = 750, steps = new[] { originalStep, new Step { program = "admin.exe", runAsAdmin = true } } });
+        editor.Save(editorPath);
+        var reopened = EditorDocument.Open(editorPath);
+        var restored = reopened.Sequences.Single();
+        var step = restored.steps[0];
+        Assert(restored.delayBetweenStepsMs == 750 && restored.steps[1].runAsAdmin && step.name == originalStep.name && step.program == originalStep.program &&
+            step.arguments.SequenceEqual(originalStep.arguments) && step.workingDirectory == originalStep.workingDirectory && step.requiredFiles.SequenceEqual(originalStep.requiredFiles) &&
+            step.failureMessages.SequenceEqual(originalStep.failureMessages) && step.timeoutSeconds == 12 && step.outputEncoding == "utf-8", "Editor lost configuration fields.");
+        editor.Sequences[0].name = "Changed";
+        editor.Save(editorPath);
+        bool conflict = false;
+        try { reopened.Save(editorPath); } catch (IOException) { conflict = true; }
+        Assert(conflict && EditorDocument.Open(editorPath).Sequences[0].name == "Changed", "Editor overwrote a file changed by another editor.");
+        editor.Sequences[0].steps[0].program = "";
+        bool invalidSave = false;
+        try { editor.Save(editorPath); } catch (InvalidDataException) { invalidSave = true; }
+        Assert(invalidSave && EditorDocument.Open(editorPath).Sequences[0].steps[0].program == @"%TRAY_DIR%\Fixture.exe", "Editor accepted an invalid step or changed the existing file.");
+        if (Environment.UserInteractive)
+        {
+            using (var form = new SequenceEditorForm(editorPath))
+                Assert(form.Controls.Count != 0, "The editor window could not be constructed.");
+            using (var rows = new StringRows(step.arguments))
+                Assert(rows.Values().SequenceEqual(step.arguments), "The argument grid lost an empty or multiline argument.");
+            using (var dialog = new StepSettingsDialog(step, Runner.DirectoryPath))
+                Assert(dialog.Controls.Count != 0, "The step editor could not be constructed.");
+        }
     }
 }

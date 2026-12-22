@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
 using System.Security;
 using System.Text;
 using System.Threading;
@@ -17,28 +18,44 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[DataContract]
 public sealed class Configuration
 {
+    [DataMember(Order = 0)]
     public Sequence[] sequences { get; set; }
 }
 
+[DataContract]
 public sealed class Sequence
 {
+    [DataMember(Order = 0)]
     public string name { get; set; }
+    [DataMember(Order = 1, EmitDefaultValue = false)]
     public int? delayBetweenStepsMs { get; set; }
+    [DataMember(Order = 2)]
     public Step[] steps { get; set; }
 }
 
+[DataContract]
 public sealed class Step
 {
+    [DataMember(Order = 0, EmitDefaultValue = false)]
     public string name { get; set; }
+    [DataMember(Order = 1)]
     public string program { get; set; }
+    [DataMember(Order = 2, EmitDefaultValue = false)]
     public string[] arguments { get; set; }
+    [DataMember(Order = 3, EmitDefaultValue = false)]
     public string workingDirectory { get; set; }
+    [DataMember(Order = 4, EmitDefaultValue = false)]
     public string[] requiredFiles { get; set; }
+    [DataMember(Order = 5, EmitDefaultValue = false)]
     public string[] failureMessages { get; set; }
+    [DataMember(Order = 6, EmitDefaultValue = false)]
     public bool runAsAdmin { get; set; }
+    [DataMember(Order = 7, EmitDefaultValue = false)]
     public int? timeoutSeconds { get; set; }
+    [DataMember(Order = 8, EmitDefaultValue = false)]
     public string outputEncoding { get; set; }
 }
 
@@ -133,15 +150,27 @@ internal static class Runner
 
     internal static Sequence[] Load()
     {
+        return ParseConfiguration(File.ReadAllText(ConfigPath, Encoding.UTF8));
+    }
+
+    internal static Sequence[] ParseConfiguration(string text, bool allowEmpty = false)
+    {
         var serializer = new JavaScriptSerializer();
-        object json = serializer.DeserializeObject(File.ReadAllText(ConfigPath, Encoding.UTF8));
+        object json = serializer.DeserializeObject(text);
         ValidateJson(json);
         var config = serializer.ConvertToType<Configuration>(json);
-        if (config == null || config.sequences == null || config.sequences.Length == 0)
+        var sequences = config == null ? null : config.sequences;
+        ValidateConfiguration(sequences, allowEmpty);
+        return sequences;
+    }
+
+    internal static void ValidateConfiguration(Sequence[] sequences, bool allowEmpty = false)
+    {
+        if (sequences == null || (!allowEmpty && sequences.Length == 0))
             throw new InvalidDataException(Language.Text("No sequences in sequences.json.", "Brak sekwencji w sequences.json."));
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sequence in config.sequences)
+        foreach (var sequence in sequences)
         {
             if (sequence == null || String.IsNullOrWhiteSpace(sequence.name) || !names.Add(sequence.name))
                 throw new InvalidDataException(Language.Text("Each sequence must have a unique name.", "Każda sekwencja musi mieć unikatową nazwę."));
@@ -177,7 +206,6 @@ internal static class Runner
                 }
             }
         }
-        return config.sequences;
     }
 
     private static IDictionary<string, object> JsonObject(object value, string location, params string[] allowed)
@@ -684,7 +712,7 @@ internal sealed class Tray : ApplicationContext
             menu.Items.Add(new ToolStripMenuItem(Language.Text("Cancel sequence", "Anuluj sekwencję"), null,
                 delegate { if (cancellation != null) cancellation.Cancel(); }) { Enabled = cancellation != null && !cancellation.IsCancellationRequested });
         var optionsMenu = new ToolStripMenuItem(Language.Text("Options", "Opcje"));
-        optionsMenu.DropDownItems.Add(Language.Text("Edit sequences...", "Edytuj sekwencje..."), null, delegate { OpenFile(Runner.ConfigPath); });
+        optionsMenu.DropDownItems.Add(Language.Text("Edit sequences...", "Edytuj sekwencje..."), null, delegate { EditSequences(); });
         optionsMenu.DropDownItems.Add(Language.Text("View log...", "Pokaż dziennik..."), null, delegate { OpenFile(Runner.LogPath); });
         optionsMenu.DropDownItems.Add(CreateStartupMenuItem());
         var languageMenu = new ToolStripMenuItem(Language.Text("Language", "Język")) { Enabled = !Busy };
@@ -753,6 +781,28 @@ internal sealed class Tray : ApplicationContext
         }
         if (path == Runner.LogPath && !File.Exists(path) && !Runner.Log("Log initialized"))
             throw new IOException(Language.Text("Could not create the log file.", "Nie można utworzyć pliku dziennika."));
+    }
+
+    private void EditSequences()
+    {
+        string editor = Path.Combine(Runner.DirectoryPath, "SequenceEditor.exe");
+        if (File.Exists(editor))
+        {
+            try
+            {
+                using (Process.Start(new ProcessStartInfo(editor)
+                {
+                    WorkingDirectory = Runner.DirectoryPath,
+                    UseShellExecute = false
+                })) { }
+                return;
+            }
+            catch (Win32Exception ex)
+            {
+                Runner.Log("ERROR SequenceEditor: " + ex.Message);
+            }
+        }
+        OpenFile(Runner.ConfigPath);
     }
 
     private void OpenFile(string path)

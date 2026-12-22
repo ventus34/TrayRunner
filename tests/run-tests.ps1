@@ -24,6 +24,7 @@ try {
     $log = Join-Path $testDir 'tray-runner.log'
     $compiler = & (Join-Path $projectDir 'Find-FrameworkCompiler.ps1')
     & (Join-Path $projectDir 'build.ps1') -OutputPath $exe
+    Assert (Test-Path -LiteralPath (Join-Path $testDir 'SequenceEditor.exe')) 'Sequence Editor was not built.'
     & $compiler /nologo /target:exe /codepage:65001 "/out:$fixture" (Join-Path $PSScriptRoot 'Fixture.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed.' }
     [System.IO.File]::WriteAllText((Join-Path $testDir 'language.txt'), 'en')
@@ -192,8 +193,8 @@ try {
 
     $internal = Join-Path $testDir 'InternalTests.exe'
     & $compiler /nologo /target:exe /codepage:65001 /main:InternalTests /reference:System.Windows.Forms.dll `
-        /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$internal" `
-        (Join-Path $projectDir 'TrayRunner.cs') (Join-Path $projectDir 'Language.cs') (Join-Path $PSScriptRoot 'InternalTests.cs')
+        /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Runtime.Serialization.dll "/out:$internal" `
+        (Join-Path $projectDir 'TrayRunner.cs') (Join-Path $projectDir 'Language.cs') (Join-Path $projectDir 'SequenceEditor.cs') (Join-Path $PSScriptRoot 'InternalTests.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Internal test compilation failed.' }
     $internalOut = Join-Path $testDir 'internal-out.txt'
     $internalErr = Join-Path $testDir 'internal-err.txt'
@@ -203,7 +204,7 @@ try {
     $process = Start-Process -FilePath $internal -ArgumentList 'settings' -WorkingDirectory $testDir -Wait -PassThru `
         -RedirectStandardOutput $internalOut -RedirectStandardError $internalErr
     Assert ($process.ExitCode -eq 0) ("Internal path or language test failed: " + (Read-SharedText $internalErr))
-    Write-Output 'PASS: timeout boundary, cancellation, inter-step delay, paths, startup, language, and tray menu'
+    Write-Output 'PASS: timeout boundary, cancellation, inter-step delay, paths, startup, language, tray menu, and editor round trip'
 } finally {
     $spawnedPidPath = Join-Path $testDir 'spawned.pid'
     if (Test-Path -LiteralPath $spawnedPidPath) {
