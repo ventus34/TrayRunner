@@ -2,6 +2,7 @@
   "sequences": [
     {
       "name": "Example",
+      "delayBetweenStepsMs": 500,
       "steps": [
         {
           "name": "Show current user",

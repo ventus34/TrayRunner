@@ -6,7 +6,9 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal static class InternalTests
 {
@@ -38,6 +40,42 @@ internal static class InternalTests
         Assert(Runner.NormalizeDirectoryPath(@"\\server\share\") == @"\\server\share\", "UNC root was changed.");
         Assert(Runner.Expand(@"%tRaY_dIr%\marker") == Path.Combine(Runner.DirectoryPath, "marker"), "TRAY_DIR was not preserved.");
 
+        // Test in a private registry key, never in the actual Windows startup key.
+        string startupKey = @"Software\TrayRunnerTests_" + Guid.NewGuid().ToString("N");
+        string executable = Path.Combine(Runner.DirectoryPath, "TrayRunner.exe");
+        string otherExecutable = Path.Combine(Runner.DirectoryPath, "Other.exe");
+        try
+        {
+            Assert(!Startup.IsEnabled(executable, startupKey), "Startup should initially be disabled.");
+            Startup.SetEnabled(executable, true, startupKey);
+            Assert(Startup.IsEnabled(executable, startupKey), "Startup was not enabled.");
+            using (var key = Registry.CurrentUser.OpenSubKey(startupKey))
+                Assert((string)key.GetValue("TrayRunner") == "\"" + executable + "\"", "Startup path was not quoted or preserved.");
+            Startup.SetEnabled(otherExecutable, false, startupKey);
+            Assert(Startup.IsEnabled(executable, startupKey), "Disabling another copy removed the existing startup entry.");
+            Startup.SetEnabled(otherExecutable, true, startupKey);
+            Assert(!Startup.IsEnabled(executable, startupKey) && Startup.IsEnabled(otherExecutable, startupKey), "Startup path was not updated.");
+            Startup.SetEnabled(otherExecutable, false, startupKey);
+            Assert(!Startup.IsEnabled(otherExecutable, startupKey), "Startup was not disabled.");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKey(startupKey, false);
+        }
+
+        string examplePath = Path.Combine(Runner.DirectoryPath, "sequences.example.json");
+        string example = File.ReadAllText(examplePath);
+        File.Delete(Runner.ConfigPath);
+        Tray.EnsureEditableFile(Runner.ConfigPath);
+        Assert(File.ReadAllText(Runner.ConfigPath) == example, "The example configuration was not copied.");
+        File.WriteAllText(Runner.ConfigPath, "existing configuration");
+        Tray.EnsureEditableFile(Runner.ConfigPath);
+        Assert(File.ReadAllText(Runner.ConfigPath) == "existing configuration", "An existing configuration was overwritten.");
+        File.Delete(Runner.ConfigPath);
+        File.Delete(examplePath);
+        Tray.EnsureEditableFile(Runner.ConfigPath);
+        Assert(File.ReadAllText(Runner.ConfigPath).Contains("\"sequences\": []"), "A missing configuration could not be created without the example.");
+
         string canceledMarker = Path.Combine(Runner.DirectoryPath, "canceled-marker.txt");
         var sequence = new Sequence
         {
@@ -57,6 +95,39 @@ internal static class InternalTests
             catch (OperationCanceledException) { canceled = true; }
         }
         Assert(canceled && elapsed.ElapsedMilliseconds < 5000 && !File.Exists(canceledMarker), "Cancellation did not stop the sequence.");
+
+        string firstMarker = Path.Combine(Runner.DirectoryPath, "first-delay-marker.txt");
+        string secondMarker = Path.Combine(Runner.DirectoryPath, "second-delay-marker.txt");
+        var firstStep = new Step { program = @"%TRAY_DIR%\Fixture.exe", arguments = new[] { "write", @"%TRAY_DIR%\first-delay-marker.txt" } };
+        var secondStep = new Step { program = @"%TRAY_DIR%\Fixture.exe", arguments = new[] { "write", @"%TRAY_DIR%\second-delay-marker.txt" } };
+        sequence.steps = new[] { firstStep };
+        sequence.delayBetweenStepsMs = 10000;
+        elapsed.Restart();
+        Runner.Run(sequence, CancellationToken.None);
+        Assert(elapsed.ElapsedMilliseconds < 5000 && File.Exists(firstMarker), "A one-step sequence waited unnecessarily.");
+
+        sequence.steps = new[] { firstStep, secondStep };
+        sequence.delayBetweenStepsMs = 1200;
+        Runner.Run(sequence, CancellationToken.None);
+        Assert((File.GetLastWriteTimeUtc(secondMarker) - File.GetLastWriteTimeUtc(firstMarker)).TotalMilliseconds >= 1150,
+            "The second step started before the configured delay.");
+
+        File.Delete(firstMarker);
+        File.Delete(secondMarker);
+        sequence.delayBetweenStepsMs = 10000;
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var run = Task.Run(() =>
+            {
+                try { Runner.Run(sequence, cancellation.Token); }
+                catch (OperationCanceledException) { return true; }
+                return false;
+            });
+            Assert(SpinWait.SpinUntil(() => File.Exists(firstMarker), 5000), "The first step did not start.");
+            Thread.Sleep(150);
+            cancellation.Cancel();
+            Assert(run.Wait(3000) && run.Result && !File.Exists(secondMarker), "Cancellation did not interrupt the delay.");
+        }
 
         var stopCheck = typeof(Runner).GetMethod("ThrowIfStopped", BindingFlags.NonPublic | BindingFlags.Static);
         using (var completedProcess = Process.Start(new ProcessStartInfo
@@ -102,6 +173,10 @@ internal static class InternalTests
             {
                 menu = (ContextMenuStrip)typeof(Tray).GetField("menu", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(tray);
                 Assert(menu.Items.Cast<ToolStripItem>().Any(item => item.Text == "Backup && Sync"), "Menu did not escape the ampersand.");
+                var options = menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Opcje");
+                string[] expectedOptions = { "Edytuj sekwencje...", "Pokaż dziennik...", "Uruchamiaj z systemem Windows", "Język", "Zakończ" };
+                Assert(options.DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).SequenceEqual(expectedOptions), "The Options submenu is incomplete.");
+                Assert(!menu.Items.Cast<ToolStripItem>().Any(item => expectedOptions.Contains(item.Text)), "An option is still visible in the main menu.");
                 File.WriteAllText(Runner.ConfigPath, "{\"sequences\":[{\"name\":\"Bad\",\"steps\":[{\"program\":\"fixture.exe\",\"runAsAdminn\":true}]}]}");
                 typeof(Tray).GetMethod("BuildMenu", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(tray, null);
                 var error = menu.Items.Cast<ToolStripItem>().FirstOrDefault(item => item.ToolTipText != null && item.ToolTipText.Contains("runAsAdminn"));

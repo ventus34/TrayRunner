@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path -Parent $PSScriptRoot
 $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
-$testDir = Join-Path $tempRoot ('TrayRunner_test_%TRAY_RUNNER_TEST_VAR%_' + [guid]::NewGuid().ToString('N'))
+$testDir = Join-Path $tempRoot ('TrayRunner_test_%TRAY_RUNNER_TEST_VAR% with spaces_' + [guid]::NewGuid().ToString('N'))
 $testDir = [System.IO.Path]::GetFullPath($testDir)
 if (-not $testDir.StartsWith($tempRoot, [System.StringComparison]::OrdinalIgnoreCase) -or
     -not ([System.IO.Path]::GetFileName($testDir).StartsWith('TrayRunner_test_'))) {
@@ -22,7 +22,7 @@ try {
     $fixtureProgram = '%TRAY_DIR%\Fixture.exe'
     $config = Join-Path $testDir 'sequences.json'
     $log = Join-Path $testDir 'tray-runner.log'
-    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $compiler = & (Join-Path $projectDir 'Find-FrameworkCompiler.ps1')
     & (Join-Path $projectDir 'build.ps1') -OutputPath $exe
     & $compiler /nologo /target:exe /codepage:65001 "/out:$fixture" (Join-Path $PSScriptRoot 'Fixture.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Fixture compilation failed.' }
@@ -110,6 +110,25 @@ try {
     }
     Write-Output 'PASS: unknown fields and invalid configuration values'
 
+    foreach ($case in @(
+        @{ Delay = -1; Valid = $false },
+        @{ Delay = '100'; Valid = $false },
+        @{ Delay = 1.5; Valid = $false },
+        @{ Delay = 2147483648; Valid = $false },
+        @{ Delay = 0; Valid = $true },
+        @{ Delay = $null; Valid = $true }
+    )) {
+        $data = @{ sequences = @(@{ name = 'Test'; delayBetweenStepsMs = $case.Delay; steps = @(@{ program = $fixtureProgram }) }) }
+        [System.IO.File]::WriteAllText($config, ($data | ConvertTo-Json -Depth 10))
+        $result = Invoke-Tray @('--check')
+        if ($case.Valid) {
+            Assert ($result.ExitCode -eq 0) "Valid delay was rejected: $($result.Err)"
+        } else {
+            Assert ($result.ExitCode -eq 1 -and $result.Err.Contains('delayBetweenStepsMs')) "Invalid delay was accepted: $($case.Delay)"
+        }
+    }
+    Write-Output 'PASS: optional delay validation'
+
     Write-Config @{ program = $fixtureProgram; arguments = @('output'); failureMessages = @('alphabeta') }
     $result = Invoke-Tray @('--run', 'Test')
     Assert ($result.ExitCode -eq 0) "Output streams were matched across their boundary: $($result.Err)"
@@ -184,7 +203,7 @@ try {
     $process = Start-Process -FilePath $internal -ArgumentList 'settings' -WorkingDirectory $testDir -Wait -PassThru `
         -RedirectStandardOutput $internalOut -RedirectStandardError $internalErr
     Assert ($process.ExitCode -eq 0) ("Internal path or language test failed: " + (Read-SharedText $internalErr))
-    Write-Output 'PASS: timeout boundary, cancellation, paths, language, and tray error tooltip'
+    Write-Output 'PASS: timeout boundary, cancellation, inter-step delay, paths, startup, language, and tray menu'
 } finally {
     $spawnedPidPath = Join-Path $testDir 'spawned.pid'
     if (Test-Path -LiteralPath $spawnedPidPath) {

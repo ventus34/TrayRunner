@@ -3,10 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $compiler)) {
-    throw 'The .NET Framework compiler was not found.'
-}
+$compiler = & (Join-Path $PSScriptRoot 'Find-FrameworkCompiler.ps1')
 
 $source = Join-Path $PSScriptRoot 'TrayRunner.cs'
 $localization = Join-Path $PSScriptRoot 'Language.cs'

@@ -8,12 +8,14 @@ Tray Runner is a lightweight, portable Windows utility for running sequences of 
 
 - Run executables, PowerShell scripts and other command-line tools in a defined order.
 - Wait for each step to exit before starting the next one.
+- Optionally wait a configured amount of time between steps.
 - Validate required files and stop when a step reports an error.
 - Cancel a running sequence or set a timeout for individual steps.
 - Run individual steps with administrator privileges when needed.
 - Capture command output and execution results in a local log.
 - Edit workflows in a JSON file without rebuilding the app.
 - Switch between English and Polish from the tray menu.
+- Optionally launch Tray Runner when you sign in to Windows.
 
 ## Getting started
 
@@ -22,17 +24,19 @@ Tray Runner is designed for 64-bit Windows 10 and 11 and uses .NET Framework 4.x
 Download the latest `TrayRunner-windows-x64.zip` from the [GitHub releases](https://github.com/ventus34/TrayRunner/releases), extract it to a writable folder and run `TrayRunner.exe`.
 
 1. Build the application from source using the instructions below, or place a prebuilt `TrayRunner.exe` in a folder of your choice.
-2. If the folder has no `sequences.json` yet, copy `sequences.example.json` to that name next to the executable. The included example runs two harmless Windows tools and records their output in the log. **Edit sequences...** also copies the example automatically when the configuration is missing.
+2. If the folder has no `sequences.json` yet, copy `sequences.example.json` to that name next to the executable. The included example runs two harmless Windows tools and records their output in the log. **Options → Edit sequences...** also copies the example automatically when the configuration is missing, or creates an empty configuration if the example file is unavailable.
 3. Launch `TrayRunner.exe`.
 4. Click the Tray Runner icon in the Windows notification area and select a sequence.
 
-The interface defaults to Polish when the Windows UI language is Polish, and to English otherwise. Choose **Language → Polski** to switch to Polish, or **Język → English** to switch back. The choice is saved locally in `language.txt`.
+The interface defaults to Polish when the Windows UI language is Polish, and to English otherwise. Choose **Options → Language → Polski** to switch to Polish, or **Opcje → Język → English** to switch back. The choice is saved locally in `language.txt`.
 
-Use a folder where you can write files so the application can save settings and logs. Select **Edit sequences...** or **View log...** in the tray menu to access those files.
+Use a folder where you can write files so the application can save settings and logs. Select **Options → Edit sequences...** or **Options → View log...** in the tray menu to access those files.
+
+Select **Options → Start with Windows** in the tray menu to enable or disable autostart for your Windows user. Administrator privileges are not required. This launches the tray application at sign-in. If you move the executable to another folder, enable the option again from the new location to update the startup entry.
 
 ## Defining workflows
 
-Each sequence contains a display `name` and a list of `steps` in execution order. Open **Edit sequences...** to edit `sequences.json` and reopen the tray menu to see the changes.
+Each sequence contains a display `name` and a list of `steps` in execution order. Open **Options → Edit sequences...** to edit `sequences.json` and reopen the tray menu to see the changes.
 
 For example, the following configuration runs two PowerShell scripts from a `scripts` directory next to Tray Runner.
 
@@ -41,6 +45,7 @@ For example, the following configuration runs two PowerShell scripts from a `scr
   "sequences": [
     {
       "name": "Prepare workspace",
+      "delayBetweenStepsMs": 1500,
       "steps": [
         {
           "name": "Prepare environment",
@@ -59,6 +64,8 @@ For example, the following configuration runs two PowerShell scripts from a `scr
   ]
 }
 ```
+
+The optional `delayBetweenStepsMs` sequence property sets the delay in milliseconds between successful steps. It accepts a non-negative whole number (for example, `1500` for 1.5 seconds). Omitting it or setting it to `0` runs steps immediately one after another. The first step starts immediately, the last step has no trailing delay, and **Cancel sequence** also cancels a delay.
 
 ### Step properties
 
@@ -89,6 +96,8 @@ The log is written on a best-effort basis: a temporary file lock or a lack of wr
 ### Example integration with display and GPU profiles
 
 A sequence can load a display configuration using Monitor Profile Switcher and then import a GPU profile using NVIDIA Profile Inspector. Install those programs separately and adapt the paths to your setup.
+
+Set `delayBetweenStepsMs` on the sequence if you want to give Windows time to settle after switching displays before the GPU profile is imported.
 
 For each display configuration you want to switch to, add a sequence with steps resembling these:
 
@@ -121,7 +130,7 @@ Open PowerShell in the repository folder and run:
 .\build.ps1
 ```
 
-The script uses the C# compiler included with .NET Framework on Windows to produce `TrayRunner.exe`. It embeds the application icon and creates a starter configuration if you have no existing `sequences.json`.
+The script discovers the installed C# compiler from a compatible .NET Framework directory on Windows, preferring the 64-bit compiler, to produce `TrayRunner.exe`. It embeds the application icon and creates a starter configuration if you have no existing `sequences.json`. The integration tests use the same compiler discovery.
 
 Exit the tray application before rebuilding its executable. To build to a different file while the existing executable is in use, pass for example `-OutputPath .\TrayRunner.new.exe`.
 

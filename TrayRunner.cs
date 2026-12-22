@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 public sealed class Configuration
 {
@@ -24,6 +25,7 @@ public sealed class Configuration
 public sealed class Sequence
 {
     public string name { get; set; }
+    public int? delayBetweenStepsMs { get; set; }
     public Step[] steps { get; set; }
 }
 
@@ -145,6 +147,8 @@ internal static class Runner
                 throw new InvalidDataException(Language.Text("Each sequence must have a unique name.", "Każda sekwencja musi mieć unikatową nazwę."));
             if (sequence.steps == null || sequence.steps.Length == 0)
                 throw new InvalidDataException(sequence.name + Language.Text(": no steps.", ": brak kroków."));
+            if (sequence.delayBetweenStepsMs.HasValue && sequence.delayBetweenStepsMs.Value < 0)
+                throw new InvalidDataException(sequence.name + Language.Text(": delayBetweenStepsMs must be a non-negative whole number.", ": delayBetweenStepsMs musi być nieujemną liczbą całkowitą."));
             foreach (var step in sequence.steps)
             {
                 if (step == null || String.IsNullOrWhiteSpace(step.program))
@@ -207,8 +211,11 @@ internal static class Runner
             string sequencePath = "sequences[" + sequenceIndex++ + "]";
             if (sequenceValue == null)
                 continue;
-            var sequence = JsonObject(sequenceValue, sequencePath, "name", "steps");
+            var sequence = JsonObject(sequenceValue, sequencePath, "name", "delayBetweenStepsMs", "steps");
             ValidateJsonString(sequence, "name", sequencePath);
+            object delay;
+            if (sequence.TryGetValue("delayBetweenStepsMs", out delay) && delay != null && !(delay is int))
+                throw new InvalidDataException(sequencePath + ".delayBetweenStepsMs" + Language.Text(": expected a whole number.", ": oczekiwano liczby całkowitej."));
             object steps;
             if (!sequence.TryGetValue("steps", out steps) || steps == null)
                 continue;
@@ -273,7 +280,7 @@ internal static class Runner
     }
 
     // Quote each argument according to Windows command-line escaping rules.
-    private static string Quote(string value)
+    internal static string Quote(string value)
     {
         if (value.Length > 0 && value.IndexOfAny(new[] { ' ', '\t', '\n', '\r', '"' }) < 0)
             return value;
@@ -370,9 +377,17 @@ internal static class Runner
     {
         Check(sequence);
         Log("START " + sequence.name);
-        foreach (var step in sequence.steps)
+        int delay = sequence.delayBetweenStepsMs.GetValueOrDefault();
+        for (int index = 0; index < sequence.steps.Length; index++)
         {
+            var step = sequence.steps[index];
             cancellation.ThrowIfCancellationRequested();
+            if (index > 0 && delay > 0)
+            {
+                Log("WAIT " + delay + " ms before next step");
+                cancellation.WaitHandle.WaitOne(delay);
+                cancellation.ThrowIfCancellationRequested();
+            }
             string executable = Resolve(step.program);
             string label = String.IsNullOrWhiteSpace(step.name) ? Path.GetFileName(executable) : step.name;
             var startInfo = new ProcessStartInfo
@@ -517,6 +532,44 @@ internal static class Runner
     }
 }
 
+internal static class Startup
+{
+    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string ValueName = "TrayRunner";
+
+    private static string Command(string executable)
+    {
+        return "\"" + executable + "\"";
+    }
+
+    private static bool Matches(RegistryKey key, string executable)
+    {
+        return key != null && String.Equals(key.GetValue(ValueName, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
+            Command(executable), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsEnabled(string executable, string registryPath = RunKeyPath)
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(registryPath))
+            return Matches(key, executable);
+    }
+
+    internal static void SetEnabled(string executable, bool enabled, string registryPath = RunKeyPath)
+    {
+        if (enabled)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(registryPath))
+                key.SetValue(ValueName, Command(executable), RegistryValueKind.String);
+        }
+        else
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(registryPath, true))
+                if (Matches(key, executable))
+                    key.DeleteValue(ValueName, false);
+        }
+    }
+}
+
 internal sealed class Tray : ApplicationContext
 {
     private enum RunState
@@ -630,14 +683,44 @@ internal sealed class Tray : ApplicationContext
         if (Busy)
             menu.Items.Add(new ToolStripMenuItem(Language.Text("Cancel sequence", "Anuluj sekwencję"), null,
                 delegate { if (cancellation != null) cancellation.Cancel(); }) { Enabled = cancellation != null && !cancellation.IsCancellationRequested });
-        menu.Items.Add(Language.Text("Edit sequences...", "Edytuj sekwencje..."), null, delegate { OpenFile(Runner.ConfigPath); });
-        menu.Items.Add(Language.Text("View log...", "Pokaż dziennik..."), null, delegate { OpenFile(Runner.LogPath); });
+        var optionsMenu = new ToolStripMenuItem(Language.Text("Options", "Opcje"));
+        optionsMenu.DropDownItems.Add(Language.Text("Edit sequences...", "Edytuj sekwencje..."), null, delegate { OpenFile(Runner.ConfigPath); });
+        optionsMenu.DropDownItems.Add(Language.Text("View log...", "Pokaż dziennik..."), null, delegate { OpenFile(Runner.LogPath); });
+        optionsMenu.DropDownItems.Add(CreateStartupMenuItem());
         var languageMenu = new ToolStripMenuItem(Language.Text("Language", "Język")) { Enabled = !Busy };
         languageMenu.DropDownItems.Add(new ToolStripMenuItem("English", null, delegate { ChangeLanguage("en"); }) { Checked = Language.Code == "en" });
         languageMenu.DropDownItems.Add(new ToolStripMenuItem("Polski", null, delegate { ChangeLanguage("pl"); }) { Checked = Language.Code == "pl" });
-        menu.Items.Add(languageMenu);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem(Language.Text("Exit", "Zakończ"), null, delegate { ExitThread(); }) { Enabled = !Busy });
+        optionsMenu.DropDownItems.Add(languageMenu);
+        optionsMenu.DropDownItems.Add(new ToolStripSeparator());
+        optionsMenu.DropDownItems.Add(new ToolStripMenuItem(Language.Text("Exit", "Zakończ"), null, delegate { ExitThread(); }) { Enabled = !Busy });
+        menu.Items.Add(optionsMenu);
+    }
+
+    private ToolStripMenuItem CreateStartupMenuItem()
+    {
+        var item = new ToolStripMenuItem(Language.Text("Start with Windows", "Uruchamiaj z systemem Windows"));
+        try
+        {
+            item.Checked = Startup.IsEnabled(Application.ExecutablePath);
+            item.Click += delegate
+            {
+                try
+                {
+                    Startup.SetEnabled(Application.ExecutablePath, !item.Checked);
+                    item.Checked = Startup.IsEnabled(Application.ExecutablePath);
+                }
+                catch (Exception ex)
+                {
+                    icon.ShowBalloonTip(5000, "Tray Runner", Language.Text("Could not change startup: ", "Nie można zmienić autostartu: ") + ex.Message, ToolTipIcon.Error);
+                }
+            };
+        }
+        catch (Exception ex)
+        {
+            item.Enabled = false;
+            item.ToolTipText = Language.Text("Could not read startup: ", "Nie można odczytać autostartu: ") + ex.Message;
+        }
+        return item;
     }
 
     private void ChangeLanguage(string code)
@@ -654,23 +737,48 @@ internal sealed class Tray : ApplicationContext
         }
     }
 
+    internal static void EnsureEditableFile(string path)
+    {
+        if (path == Runner.ConfigPath && !File.Exists(path))
+        {
+            string example = Path.Combine(Runner.DirectoryPath, "sequences.example.json");
+            if (File.Exists(example))
+                File.Copy(example, path);
+            else
+            {
+                // Create a file even when only the executable was distributed.
+                using (var writer = new StreamWriter(new FileStream(path, FileMode.CreateNew), new UTF8Encoding(false)))
+                    writer.WriteLine("{\"sequences\": []}");
+            }
+        }
+        if (path == Runner.LogPath && !File.Exists(path) && !Runner.Log("Log initialized"))
+            throw new IOException(Language.Text("Could not create the log file.", "Nie można utworzyć pliku dziennika."));
+    }
+
     private void OpenFile(string path)
     {
         try
         {
-            if (path == Runner.ConfigPath && !File.Exists(path))
+            EnsureEditableFile(path);
+            var editor = new ProcessStartInfo
             {
-                string example = Path.Combine(Runner.DirectoryPath, "sequences.example.json");
-                if (File.Exists(example))
-                    File.Copy(example, path);
+                FileName = Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+                Arguments = Runner.Quote(path),
+                WorkingDirectory = Path.GetDirectoryName(path),
+                UseShellExecute = false
+            };
+            try { using (Process.Start(editor)) { } }
+            catch (Win32Exception)
+            {
+                // Notepad may be unavailable on systems with a different default editor.
+                using (Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })) { }
             }
-            if (path == Runner.LogPath && !File.Exists(path) && !Runner.Log("Log initialized"))
-                throw new IOException(Language.Text("Could not create the log file.", "Nie można utworzyć pliku dziennika."));
-            using (Process.Start("notepad.exe", "\"" + path + "\"")) { }
         }
         catch (Exception ex)
         {
-            icon.ShowBalloonTip(5000, "Tray Runner", ex.Message, ToolTipIcon.Error);
+            string error = Language.Text("Could not open ", "Nie można otworzyć ") + path + ": " + ex.Message;
+            Runner.Log("ERROR " + error);
+            icon.ShowBalloonTip(5000, "Tray Runner", error, ToolTipIcon.Error);
         }
     }
 
